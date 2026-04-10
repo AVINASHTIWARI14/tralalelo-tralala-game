@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>Flappy Tralalelo Tralala 🦈</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  background:#05050f;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  height:100vh;
+  font-family:'Segoe UI',sans-serif;
+  overflow:hidden;
+  user-select:none;
+}
+#wrap{position:relative;display:inline-block;}
+canvas{display:block;border-radius:14px;box-shadow:0 0 60px #00aaff44,0 0 120px #00aaff22;}
+#sub{color:#00aaff66;font-size:12px;margin-top:8px;letter-spacing:2px;text-transform:uppercase;text-align:center;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<div id="sub">🎵 SPACE / TAP to flap • Italian Brainrot Edition 🎵</div>
+<script>
+/* ====================================================
+   FLAPPY TRALALELO TRALALA  🦈👟
+   Shark with Nike shoes — Italian Brainrot Edition
+   ==================================================== */
+
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const W = 420, H = 640;
+canvas.width = W; canvas.height = H;
+
+/* ─── Audio ─────────────────────────────────── */
+let AC;
+function getAC(){
+  if(!AC) AC = new (window.AudioContext||window.webkitAudioContext)();
+  if(AC.state==='suspended') AC.resume();
+  return AC;
+}
+
+function tone(freq,type,dur,vol,startDetune,endDetune,delay=0){
+  const ac=getAC();
+  const o=ac.createOscillator(), g=ac.createGain();
+  o.connect(g); g.connect(ac.destination);
+  o.type=type||'sine';
+  o.frequency.setValueAtTime(freq,ac.currentTime+delay);
+  if(endDetune!==undefined){
+    o.frequency.linearRampToValueAtTime(endDetune,ac.currentTime+delay+dur);
+  }
+  g.gain.setValueAtTime(vol||0.15,ac.currentTime+delay);
+  g.gain.exponentialRampToValueAtTime(0.0001,ac.currentTime+delay+dur);
+  o.start(ac.currentTime+delay);
+  o.stop(ac.currentTime+delay+dur+0.01);
+}
+
+function sfxFlap(){
+  tone(400,'sine',0.06,0.18,400,600);
+  tone(200,'square',0.04,0.06);
+}
+
+function sfxScore(){
+  tone(660,'sine',0.08,0.18);
+  tone(880,'sine',0.08,0.18,0,0,0.09);
+  tone(1100,'sine',0.12,0.18,0,0,0.18);
+}
+
+function sfxDie(){
+  tone(500,'sawtooth',0.08,0.25,500,80);
+  tone(300,'sawtooth',0.15,0.2,0,0,0.08);
+  tone(100,'square',0.3,0.25,0,0,0.2);
+}
+
+// "Tralalelo Tralala" melody — the actual meme tune feel
+function sfxTralala(vol=0.12){
+  const ac=getAC();
+  // TRA-LA-LE-LO TRA-LA-LA: quirky rising/falling phrase
+  const seq=[
+    [330,0.13],[392,0.10],[440,0.10],[523,0.16],
+    [494,0.09],[440,0.09],[392,0.09],[330,0.18],
+    [370,0.10],[440,0.10],[523,0.10],[587,0.18],
+    [523,0.09],[440,0.13]
+  ];
+  let t=ac.currentTime+0.05;
+  seq.forEach(([f,d])=>{
+    const o=ac.createOscillator(), g=ac.createGain(), dist=ac.createWaveShaper();
+    const curve=new Float32Array(128);
+    for(let i=0;i<128;i++) curve[i]=(i/64-1)*0.35;
+    dist.curve=curve;
+    o.connect(dist); dist.connect(g); g.connect(ac.destination);
+    o.type='sawtooth';
+    o.frequency.setValueAtTime(f,t);
+    g.gain.setValueAtTime(vol,t);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+d+0.02);
+    o.start(t); o.stop(t+d+0.05);
+    t+=d+0.02;
+  });
+}
+
+/* ─── Constants ──────────────────────────────── */
+const GRAV    = 0.32;
+const FLAP_V  = -7.2;
+const PIPE_W  = 62;
+const GAP     = 175;
+const PIPE_SPD= 2.4;
+const PIPE_INT= 115;
+const GND_H   = 56;
+
+/* ─── State ──────────────────────────────────── */
+let bird,pipes,parts,score,best,state,frame,nextTralala,pipeTimer;
+
+function init(){
+  bird={
+    x:110, y:H/2,
+    vy:0,
+    angle:0,
+    legPhase:0,        // leg animation
+    mouthT:0,          // mouth open timer
+    dead:false,
+    graceFrames:40,    // grace period — no death in first 40 frames
+  };
+  pipes=[];
+  parts=[];
+  score=0;
+  frame=0;
+  pipeTimer=0;
+  nextTralala=200+Math.random()*300;
+  state='menu';
+}
+best=parseInt(localStorage.getItem('tb')||'0');
+
+/* ─── Particles ──────────────────────────────── */
+function burst(x,y,n,col){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2, s=1.5+Math.random()*4.5;
+    parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-1.5,
+      life:1,dec:0.02+Math.random()*0.025,
+      r:2.5+Math.random()*4.5,col:col||`hsl(${Math.random()*360},85%,60%)`});
+  }
+}
+
+/* ─── Pipe helpers ───────────────────────────── */
+function addPipe(){
+  const minTop=70, maxTop=H-GND_H-GAP-70;
+  const topH=minTop+Math.random()*(maxTop-minTop);
+  pipes.push({x:W+PIPE_W+4, topH, passed:false});
+}
+
+/* ─── Flap ───────────────────────────────────── */
+function flap(){
+  getAC(); // unlock audio
+  if(state==='menu'){ state='playing'; sfxTralala(0.1); return; }
+  if(state==='dead'){ init(); return; }
+  bird.vy=FLAP_V;
+  bird.mouthT=18;
+  sfxFlap();
+  burst(bird.x-10,bird.y+10,5,'#00d4ff');
+}
+
+/* ─── Input ──────────────────────────────────── */
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'||e.code==='ArrowUp'){ e.preventDefault(); flap(); }
+  if(e.code==='Enter'&&state==='dead') init();
+});
+canvas.addEventListener('click',flap);
+canvas.addEventListener('touchstart',e=>{ e.preventDefault(); flap(); },{passive:false});
+
+/* ─── Collision ──────────────────────────────── */
+function collides(){
+  // floor / ceiling  
+  if(bird.y+30>H-GND_H || bird.y-24<0) return true;
+  for(const p of pipes){
+    if(bird.x+26>p.x+6 && bird.x-26<p.x+PIPE_W-6){
+      if(bird.y-22<p.topH || bird.y+22>p.topH+GAP) return true;
+    }
+  }
+  return false;
+}
+
+/* ─── Drawing: TRALALELO TRALALA  🦈👟 ──────── */
+function drawTralalelo(x,y,angle,legPhase,mouthT,dead){
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.rotate(angle);
+
+  const lp=legPhase; // 0-2PI cycling
+
+  // === SHADOW ===
+  ctx.save();
+  ctx.shadowColor='rgba(0,180,255,0.35)';
+  ctx.shadowBlur=20;
+
+  // === BODY — grey shark, white belly ===
+  // Dorsal/top gradient
+  const bg=ctx.createLinearGradient(-60,-26,40,30);
+  bg.addColorStop(0,'#4a5a6a');
+  bg.addColorStop(0.45,'#6a7d8e');
+  bg.addColorStop(1,'#38484f');
+  ctx.fillStyle=bg;
+  ctx.beginPath();
+  ctx.ellipse(-4,0,62,26,0,0,Math.PI*2);
+  ctx.fill();
+
+  // Belly
+  ctx.fillStyle='#ddeeff';
+  ctx.beginPath();
+  ctx.ellipse(2,9,44,14,0,0,Math.PI*2);
+  ctx.fill();
+
+  // === TAIL FINS ===
+  ctx.fillStyle='#4a5a6a';
+  // top tail
+  ctx.beginPath();
+  ctx.moveTo(-54,0);
+  ctx.lineTo(-78,-26);
+  ctx.lineTo(-62,-2);
+  ctx.closePath(); ctx.fill();
+  // bottom tail
+  ctx.beginPath();
+  ctx.moveTo(-54,2);
+  ctx.lineTo(-76,24);
+  ctx.lineTo(-62,4);
+  ctx.closePath(); ctx.fill();
+
+  // pec fin right (bottom)
+  ctx.fillStyle='#506070';
+  ctx.beginPath();
+  ctx.moveTo(0,20);
+  ctx.lineTo(16,42);
+  ctx.lineTo(-16,26);
+  ctx.closePath(); ctx.fill();
+
+  // === DORSAL FIN ===
+  ctx.fillStyle='#3d4d5a';
+  ctx.beginPath();
+  ctx.moveTo(-10,-25);
+  ctx.lineTo(4,-54);
+  ctx.lineTo(22,-25);
+  ctx.closePath(); ctx.fill();
+
+  ctx.restore(); // shadow
+
+  // === MOUTH ===
+  const mo=mouthT>0 ? Math.min(1,mouthT/12)*18 : 2;
+  ctx.fillStyle='#cc2244';
+  ctx.beginPath();
+  ctx.moveTo(46,-mo*0.45);
+  ctx.lineTo(66,0);
+  ctx.lineTo(46,mo*0.45);
+  ctx.closePath(); ctx.fill();
+
+  // Teeth when open
+  if(mo>5){
+    ctx.fillStyle='#fff';
+    for(let i=0;i<4;i++){
+      const tx=48+i*4.5;
+      ctx.beginPath(); ctx.moveTo(tx,-mo*0.4); ctx.lineTo(tx+2.5,-mo*0.4+7); ctx.lineTo(tx+5,-mo*0.4); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(tx, mo*0.4); ctx.lineTo(tx+2.5, mo*0.4-7); ctx.lineTo(tx+5, mo*0.4); ctx.fill();
+    }
+  }
+
+  // Gums/lip line
+  ctx.strokeStyle='#991133';
+  ctx.lineWidth=1.5;
+  ctx.beginPath();
+  ctx.moveTo(44,-mo*0.4);
+  ctx.lineTo(66,0);
+  ctx.lineTo(44,mo*0.4);
+  ctx.stroke();
+
+  // === EYE ===
+  const eyeX=28, eyeY=-8;
+  ctx.fillStyle='#fff';
+  ctx.beginPath(); ctx.ellipse(eyeX,eyeY,10,10,0,0,Math.PI*2); ctx.fill();
+  if(!dead){
+    ctx.fillStyle='#111';
+    ctx.beginPath(); ctx.arc(eyeX+2,eyeY+1,6,0,Math.PI*2); ctx.fill();
+    // shine
+    ctx.fillStyle='#fff';
+    ctx.beginPath(); ctx.arc(eyeX+4,eyeY-2,2.5,0,Math.PI*2); ctx.fill();
+  } else {
+    // X eyes
+    ctx.strokeStyle='#e94560'; ctx.lineWidth=2.5; ctx.lineCap='round';
+    ctx.beginPath(); ctx.moveTo(eyeX-6,eyeY-6); ctx.lineTo(eyeX+6,eyeY+6); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(eyeX+6,eyeY-6); ctx.lineTo(eyeX-6,eyeY+6); ctx.stroke();
+  }
+
+  // Nostril slits
+  ctx.strokeStyle='#3a4a55'; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.moveTo(36,-16); ctx.lineTo(40,-14); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(34,-19); ctx.lineTo(38,-17); ctx.stroke();
+
+  // === LEGS with NIKE SHOES ===
+  drawLeg(-8, 22, lp, false, dead);     // front-left leg
+  drawLeg(20, 24, lp + Math.PI, true, dead);  // back-right (offset phase)
+
+  ctx.restore();
+}
+
+function drawLeg(ox, oy, phase, back, dead){
+  const kick = Math.sin(phase) * (dead?0:14);
+  const bendY = 18 + Math.abs(Math.sin(phase))*6;
+
+  ctx.save();
+  ctx.translate(ox, oy);
+
+  // Upper leg — stumpy
+  ctx.strokeStyle='#4a5a6a'; ctx.lineWidth=7; ctx.lineCap='round';
+  ctx.beginPath();
+  ctx.moveTo(0,0);
+  ctx.lineTo(kick*0.4, bendY);
+  ctx.stroke();
+
+  // Lower leg
+  ctx.beginPath();
+  ctx.moveTo(kick*0.4, bendY);
+  ctx.lineTo(kick, bendY+12);
+  ctx.stroke();
+
+  // ── NIKE SHOE ──
+  ctx.save();
+  ctx.translate(kick, bendY+12);
+  // sole (dark)
+  ctx.fillStyle='#111';
+  ctx.beginPath();
+  ctx.ellipse(4,6,17,5,0,0,Math.PI*2);
+  ctx.fill();
+
+  // upper shoe body — blue
+  const shoeGrad=ctx.createLinearGradient(-12,0,14,0);
+  shoeGrad.addColorStop(0,'#1565c0');
+  shoeGrad.addColorStop(0.5,'#1e88e5');
+  shoeGrad.addColorStop(1,'#0d47a1');
+  ctx.fillStyle=shoeGrad;
+  ctx.beginPath();
+  ctx.moveTo(-12,4);
+  ctx.quadraticCurveTo(-14,-4, 0,-7);
+  ctx.quadraticCurveTo(12,-9, 16,-2);
+  ctx.lineTo(16,4);
+  ctx.closePath();
+  ctx.fill();
+
+  // NIKE SWOOSH ✔
+  ctx.strokeStyle='rgba(255,255,255,0.85)';
+  ctx.lineWidth=2; ctx.lineCap='round';
+  ctx.beginPath();
+  ctx.moveTo(-6,0);
+  ctx.quadraticCurveTo(4,-5, 14,0);
+  ctx.stroke();
+
+  // Laces
+  ctx.strokeStyle='#fff'; ctx.lineWidth=1;
+  for(let i=0;i<3;i++){
+    ctx.beginPath();
+    ctx.moveTo(-2+i*4,-5);
+    ctx.lineTo(-3+i*4,-1);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+  ctx.restore();
+}
+
+/* ─── Draw Pipes ──────────────────────────────── */
+function drawPipe(p){
+  const {x,topH}=p;
+  const btmY=topH+GAP;
+
+  // Helper: draw one pipe segment
+  function seg(px,py,pw,ph,capTop){
+    // Body
+    const g=ctx.createLinearGradient(px,0,px+pw,0);
+    g.addColorStop(0,'#1a5e1a');
+    g.addColorStop(0.35,'#2ecc40');
+    g.addColorStop(0.65,'#27ae60');
+    g.addColorStop(1,'#0d3d0d');
+    ctx.fillStyle=g;
+    ctx.fillRect(px,py,pw,ph);
+    // Cap
+    ctx.fillStyle=capTop?'#28d940':'#28d940';
+    const capH=18, capX=px-7, capW=pw+14;
+    ctx.beginPath();
+    ctx.roundRect(capX,capTop?py+ph-capH:py,capW,capH,capTop?[0,0,5,5]:[5,5,0,0]);
+    ctx.fill();
+    // Shine
+    ctx.fillStyle='rgba(255,255,255,0.10)';
+    ctx.fillRect(px+8,py+(capTop?0:capH+2),9,ph-(capTop?capH+2:capH+2));
+  }
+
+  seg(x,0,PIPE_W,topH,true);
+  seg(x,btmY,PIPE_W,H-btmY-GND_H,false);
+}
+
+/* ─── Background ─────────────────────────────── */
+const stars=Array.from({length:70},()=>({
+  x:Math.random()*W, y:Math.random()*H*0.6,
+  r:Math.random()*1.4+0.3, ph:Math.random()*Math.PI*2
+}));
+const bubbles=Array.from({length:25},()=>({
+  x:Math.random()*W, y:Math.random()*H,
+  r:Math.random()*7+3, spd:Math.random()*0.4+0.15,
+  a:Math.random()*0.25+0.08
+}));
+
+function drawBG(f){
+  const sky=ctx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,'#020318');
+  sky.addColorStop(0.4,'#061240');
+  sky.addColorStop(0.75,'#08244a');
+  sky.addColorStop(1,'#050e1a');
+  ctx.fillStyle=sky; ctx.fillRect(0,0,W,H);
+
+  // Moon
+  ctx.save();
+  ctx.shadowColor='#ffe060'; ctx.shadowBlur=30;
+  ctx.fillStyle='#ffe878';
+  ctx.beginPath(); ctx.arc(W*0.8,52,24,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#061240';
+  ctx.beginPath(); ctx.arc(W*0.8+9,46,18,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // Stars
+  for(const s of stars){
+    const a=0.35+0.4*Math.sin(f*0.025+s.ph);
+    ctx.fillStyle=`rgba(255,255,255,${a})`;
+    ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,Math.PI*2); ctx.fill();
+  }
+
+  // Bubbles
+  for(const b of bubbles){
+    ctx.strokeStyle=`rgba(100,210,255,${b.a})`;
+    ctx.lineWidth=1.2;
+    ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.stroke();
+  }
+
+  // Ground
+  const gnd=ctx.createLinearGradient(0,H-GND_H,0,H);
+  gnd.addColorStop(0,'#0a2a18'); gnd.addColorStop(1,'#04100a');
+  ctx.fillStyle=gnd; ctx.fillRect(0,H-GND_H,W,GND_H);
+  ctx.strokeStyle='#1e8040'; ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.moveTo(0,H-GND_H); ctx.lineTo(W,H-GND_H); ctx.stroke();
+
+  // Seaweed
+  ctx.lineCap='round';
+  for(let i=0;i<7;i++){
+    const sx=22+i*(W/7);
+    ctx.strokeStyle=`hsl(${130+i*8},60%,${25+i*2}%)`;
+    ctx.lineWidth=3.5;
+    ctx.beginPath(); ctx.moveTo(sx,H);
+    ctx.quadraticCurveTo(sx+(i%2?12:-12),H-20+Math.sin(f*0.03+i)*3, sx+Math.sin(f*0.04+i)*6,H-38);
+    ctx.stroke();
+  }
+}
+
+/* ─── Menu screen ─────────────────────────────── */
+function drawMenu(f){
+  ctx.save();
+  const pulse=0.88+0.12*Math.sin(f*0.06);
+
+  // Title card
+  ctx.fillStyle='rgba(0,0,0,0.6)';
+  ctx.beginPath(); ctx.roundRect(W/2-175,42,350,112,18); ctx.fill();
+  ctx.strokeStyle='#00aaff44'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.roundRect(W/2-175,42,350,112,18); ctx.stroke();
+
+  ctx.textAlign='center';
+  ctx.shadowColor='#00bfff'; ctx.shadowBlur=18;
+  ctx.fillStyle='#00cfff';
+  ctx.font='bold 32px Segoe UI';
+  ctx.fillText('🦈 FLAPPY', W/2,90);
+  ctx.shadowColor='#ffdd00'; ctx.shadowBlur=14;
+  ctx.fillStyle='#ffe033';
+  ctx.font='bold 26px Segoe UI';
+  ctx.fillText('TRALALELO TRALALA',W/2,126);
+  ctx.restore();
+
+  // Tap prompt
+  ctx.save();
+  ctx.translate(W/2, H*0.74);
+  ctx.scale(pulse,pulse);
+  ctx.fillStyle='rgba(0,0,0,0.55)';
+  ctx.beginPath(); ctx.roundRect(-120,-24,240,48,26); ctx.fill();
+  ctx.fillStyle='#ffe033'; ctx.font='bold 18px Segoe UI'; ctx.textAlign='center';
+  ctx.shadowColor='#ffdd00'; ctx.shadowBlur=10;
+  ctx.fillText('TAP / SPACE to Start',0,7);
+  ctx.restore();
+
+  if(best>0){
+    ctx.fillStyle='#aaa'; ctx.font='15px Segoe UI'; ctx.textAlign='center';
+    ctx.fillText('🏆 Best: '+best, W/2, H*0.86);
+  }
+}
+
+/* ─── Dead overlay ─────────────────────────────── */
+function drawDead(){
+  ctx.fillStyle='rgba(0,0,0,0.58)'; ctx.fillRect(0,0,W,H);
+  ctx.save(); ctx.textAlign='center';
+  ctx.shadowColor='#e94560'; ctx.shadowBlur=28;
+  ctx.fillStyle='#e94560'; ctx.font='bold 48px Segoe UI';
+  ctx.fillText('💀 DEAD',W/2,H*0.3);
+  ctx.shadowColor='#fff'; ctx.shadowBlur=0;
+  ctx.fillStyle='#fff'; ctx.font='bold 28px Segoe UI';
+  ctx.fillText('Score: '+score,W/2,H*0.3+50);
+  ctx.fillStyle='#ffe033'; ctx.font='22px Segoe UI';
+  ctx.fillText('Best: '+best,W/2,H*0.3+82);
+  ctx.restore();
+
+  // Restart button
+  const bx=W/2-110, by=H*0.62;
+  const bg=ctx.createLinearGradient(bx,by,bx,by+50);
+  bg.addColorStop(0,'#e94560'); bg.addColorStop(1,'#b01e38');
+  ctx.fillStyle=bg; ctx.beginPath(); ctx.roundRect(bx,by,220,50,28); ctx.fill();
+  ctx.fillStyle='#fff'; ctx.font='bold 19px Segoe UI'; ctx.textAlign='center';
+  ctx.fillText('🔄 Play Again',W/2,by+32);
+
+  ctx.fillStyle='#888'; ctx.font='13px Segoe UI'; ctx.textAlign='center';
+  ctx.fillText('Tap or press Enter',W/2,by+70);
+}
+
+/* ─── HUD ────────────────────────────────────── */
+function drawHUD(){
+  ctx.save();
+  ctx.shadowColor='#fff'; ctx.shadowBlur=10;
+  ctx.fillStyle='#fff'; ctx.font='bold 40px Segoe UI'; ctx.textAlign='center';
+  ctx.fillText(score,W/2,58);
+  ctx.restore();
+}
+
+/* ─── GAME LOOP ──────────────────────────────── */
+function loop(){
+  requestAnimationFrame(loop);
+  frame++;
+
+  // Animate bubbles
+  for(const b of bubbles){ b.y-=b.spd; if(b.y<-12) b.y=H+12; }
+
+  drawBG(frame);
+
+  if(state==='playing'||state==='dead'){
+    // Pipes
+    for(const p of pipes) drawPipe(p);
+
+    if(state==='playing'){
+      // Physics
+      bird.vy+=GRAV;
+      bird.vy=Math.min(bird.vy,11);
+      bird.y+=bird.vy;
+      bird.angle=Math.max(-0.4,Math.min(Math.PI*0.42,bird.vy*0.07));
+      bird.legPhase+=0.22;
+      if(bird.mouthT>0) bird.mouthT--;
+
+      // Pipes
+      pipeTimer++;
+      if(pipeTimer>=PIPE_INT){ addPipe(); pipeTimer=0; }
+      for(const p of pipes) p.x-=PIPE_SPD;
+      if(pipes.length&&pipes[0].x<-PIPE_W-10) pipes.shift();
+
+      // Score
+      for(const p of pipes){
+        if(!p.passed && p.x+PIPE_W<bird.x){
+          p.passed=true; score++;
+          sfxScore();
+          burst(bird.x,bird.y-30,12,'#ffe033');
+          if(score%5===0) sfxTralala();
+        }
+      }
+
+      // Tralala random
+      nextTralala--;
+      if(nextTralala<=0){ sfxTralala(0.08); nextTralala=350+Math.random()*400; }
+
+      // Grace period
+      if(bird.graceFrames>0){ bird.graceFrames--; }
+      else if(collides()){
+        state='dead';
+        bird.dead=true;
+        if(score>best){ best=score; localStorage.setItem('tb',best); }
+        sfxDie();
+        burst(bird.x,bird.y,30,'#e94560');
+        burst(bird.x,bird.y,18,'#ffe033');
+      }
+    }
+
+    // Draw character
+    drawTralalelo(bird.x, bird.y, bird.angle, bird.legPhase, bird.mouthT, bird.dead);
+
+    // Particles
+    for(const p of parts){
+      p.x+=p.vx; p.y+=p.vy; p.vy+=0.14; p.vx*=0.96; p.life-=p.dec;
+      if(p.life<=0) continue;
+      ctx.save();
+      ctx.globalAlpha=Math.max(0,p.life);
+      ctx.shadowColor=p.col; ctx.shadowBlur=5;
+      ctx.fillStyle=p.col;
+      ctx.beginPath(); ctx.arc(p.x,p.y,p.r*p.life,0,Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+    parts=parts.filter(p=>p.life>0);
+
+    if(state==='playing') drawHUD();
+    if(state==='dead') drawDead();
+  }
+
+  if(state==='menu'){
+    // Idle bob
+    const by=H*0.44+Math.sin(frame*0.045)*14;
+    const lp=frame*0.18;
+    drawTralalelo(W*0.42,by,-0.06,lp,0.4+0.4*Math.sin(frame*0.07),false);
+    drawMenu(frame);
+  }
+}
+
+init();
+loop();
+</script>
+</body>
+</html>
